@@ -419,4 +419,60 @@ describe("externals:buildEnd", () => {
       },
     });
   });
+  it("keeps a package.json-less folder under a package's own node_modules in that package", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "nitro-externals-"))
+    );
+    try {
+      // An unbundled build that keeps its dependency under its own `dist/node_modules`
+      // and imports it by relative path; that folder has no package.json of its own
+      const pkgDir = join(root, "node_modules/vendored-lib");
+      await mkdir(join(pkgDir, "dist/node_modules/helper/dist"), {
+        recursive: true,
+      });
+      await writeFile(
+        join(pkgDir, "package.json"),
+        JSON.stringify({
+          name: "vendored-lib",
+          version: "1.0.0",
+          main: "dist/index.js",
+        })
+      );
+      await writeFile(
+        join(pkgDir, "dist/index.js"),
+        `module.exports = require("./node_modules/helper/dist/greet.js");`
+      );
+      await writeFile(
+        join(pkgDir, "dist/node_modules/helper/dist/greet.js"),
+        `module.exports = "helper";`
+      );
+
+      const outDir = join(root, "out");
+      const plugin = externals({
+        outDir,
+        rootDir: root,
+        moduleDirectories: [],
+        traceInclude: [join(pkgDir, "dist/index.js")],
+        traceOptions: { base: "/", processCwd: root },
+      });
+      await (plugin.buildEnd as any).call({
+        resolve: async (id: string) => ({ id }),
+      });
+
+      await expect(
+        readFile(
+          join(
+            outDir,
+            "node_modules/vendored-lib/dist/node_modules/helper/dist/greet.js"
+          ),
+          "utf8"
+        )
+      ).resolves.toBe(`module.exports = "helper";`);
+      await expect(
+        readFile(join(outDir, "node_modules/helper/package.json"), "utf8")
+      ).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

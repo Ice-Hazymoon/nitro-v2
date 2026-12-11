@@ -267,6 +267,15 @@ export function externals(opts: NodeExternalsOptions): Plugin {
       // Resolve traced files
       const _resolveTracedPath = (p: string) =>
         fsp.realpath(resolve(opts.traceOptions?.base || ".", p));
+      const _hasPackageJSONCache = new Map<string, Promise<boolean>>();
+      const _hasPackageJSON = (dir: string) => {
+        let cached = _hasPackageJSONCache.get(dir);
+        if (!cached) {
+          cached = isFile(join(dir, "package.json"));
+          _hasPackageJSONCache.set(dir, cached);
+        }
+        return cached;
+      };
       const tracedFiles: Record<string, TracedFile> = Object.fromEntries(
         (await Promise.all(
           [..._fileTrace.reasons.entries()].map(async ([_path, reasons]) => {
@@ -284,7 +293,7 @@ export function externals(opts: NodeExternalsOptions): Plugin {
               dir: baseDir,
               name: pkgName,
               subpath,
-            } = parseNodeModulePath(path);
+            } = await parseOwningNodeModulePath(path, _hasPackageJSON);
             if (!baseDir || !pkgName) {
               return;
             }
@@ -360,7 +369,9 @@ export function externals(opts: NodeExternalsOptions): Plugin {
 
         // Copy files
         for (const src of pkg.versions[version].files) {
-          const { subpath } = parseNodeModulePath(src);
+          // Traced files carry the subpath within the package that owns them (see `parseOwningNodeModulePath`)
+          const subpath =
+            tracedFiles[src]?.subpath ?? parseNodeModulePath(src).subpath;
           if (!subpath) {
             continue;
           }
@@ -588,6 +599,33 @@ export function applyProductionCondition(exports: PackageJson["exports"]) {
   for (const key in exports) {
     applyProductionCondition(exports[key as keyof typeof exports]);
   }
+}
+
+/**
+ * `parseNodeModulePath` for the package that owns `path`. A `node_modules/<name>` folder without its own
+ * `package.json` inside another package (e.g. a dependency an unbundled build keeps in `dist/node_modules`)
+ * belongs to that package, so its files keep their place under it and its relative imports still resolve.
+ */
+async function parseOwningNodeModulePath(
+  path: string,
+  hasPackageJSON: (dir: string) => Promise<boolean>
+): Promise<{ dir?: string; name?: string; subpath?: string }> {
+  let parsed: { dir?: string; name?: string; subpath?: string } =
+    parseNodeModulePath(path);
+  while (
+    parsed.dir &&
+    parsed.name &&
+    !(await hasPackageJSON(join(parsed.dir, parsed.name)))
+  ) {
+    const outer = parseNodeModulePath(
+      parsed.dir.replace(/[\\/]node_modules[\\/]$/, "")
+    );
+    if (!outer.dir || !outer.name) {
+      break;
+    }
+    parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
+  }
+  return parsed;
 }
 
 // Check if `path` is a target of the package "." export under `conditions`
