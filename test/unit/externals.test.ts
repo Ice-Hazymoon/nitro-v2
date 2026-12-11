@@ -475,4 +475,57 @@ describe("externals:buildEnd", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it("links a vendored folder's own dependency inside that folder", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "nitro-externals-"))
+    );
+    try {
+      // The owner and its vendored helper (no package.json) each depend on a different version of `dep`
+      const files: Record<string, string> = {
+        "node_modules/vendored-lib/package.json": JSON.stringify({
+          name: "vendored-lib",
+          version: "1.0.0",
+          main: "dist/index.js",
+        }),
+        "node_modules/vendored-lib/dist/index.js": `module.exports = [require("dep"), require("./node_modules/helper/dist/index.js")];`,
+        "node_modules/vendored-lib/dist/node_modules/helper/dist/index.js": `module.exports = require("dep");`,
+        "node_modules/vendored-lib/node_modules/dep/package.json":
+          JSON.stringify({ name: "dep", version: "2.0.0", main: "index.js" }),
+        "node_modules/vendored-lib/node_modules/dep/index.js": `module.exports = 2;`,
+        "node_modules/vendored-lib/dist/node_modules/helper/node_modules/dep/package.json":
+          JSON.stringify({ name: "dep", version: "1.0.0", main: "index.js" }),
+        "node_modules/vendored-lib/dist/node_modules/helper/node_modules/dep/index.js": `module.exports = 1;`,
+      };
+      for (const [path, content] of Object.entries(files)) {
+        await mkdir(join(root, path, ".."), { recursive: true });
+        await writeFile(join(root, path), content);
+      }
+
+      const outDir = join(root, "out");
+      const plugin = externals({
+        outDir,
+        rootDir: root,
+        moduleDirectories: [],
+        traceInclude: [join(root, "node_modules/vendored-lib/dist/index.js")],
+        traceOptions: { base: "/", processCwd: root },
+      });
+      await (plugin.buildEnd as any).call({
+        resolve: async (id: string) => ({ id }),
+      });
+
+      const readVersion = async (dir: string) =>
+        JSON.parse(await readFile(join(outDir, dir, "package.json"), "utf8"))
+          .version;
+      expect(
+        await readVersion("node_modules/vendored-lib/node_modules/dep")
+      ).toBe("2.0.0");
+      expect(
+        await readVersion(
+          "node_modules/vendored-lib/dist/node_modules/helper/node_modules/dep"
+        )
+      ).toBe("1.0.0");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

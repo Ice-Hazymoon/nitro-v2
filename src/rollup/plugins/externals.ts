@@ -500,14 +500,23 @@ export function externals(opts: NodeExternalsOptions): Plugin {
           // Link to parent packages
           for (const parentPkg of parentPkgs) {
             const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
+            const parentPath =
+              tracedPackages[parentPkgName]?.versions[
+                parentPkg.slice(parentPkgName.length + 1)
+              ]?.path;
+            const subpath = linkSubpath(
+              pkgName,
+              tracedPackages[pkgName].versions[version].path,
+              parentPath
+            );
             await (multiVersionPkgs[parentPkgName]
               ? linkPackage(
                   `.nitro/${pkgName}@${version}`,
-                  `.nitro/${parentPkg}/node_modules/${pkgName}`
+                  `.nitro/${parentPkg}/${subpath}`
                 )
               : linkPackage(
                   `.nitro/${pkgName}@${version}`,
-                  `${parentPkgName}/node_modules/${pkgName}`
+                  `${parentPkgName}/${subpath}`
                 ));
           }
         }
@@ -626,6 +635,27 @@ async function parseOwningNodeModulePath(
     parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
   }
   return parsed;
+}
+
+/**
+ * Where a dependency is linked in its parent's output: the place it has in the parent's own tree when it is
+ * installed inside it (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else `node_modules/<name>`.
+ */
+function linkSubpath(
+  name: string,
+  depPath: string,
+  parentPath: string | undefined
+): string {
+  const fallback = `node_modules/${name}`;
+  if (!parentPath) {
+    return fallback;
+  }
+  const subpath = relative(parentPath, depPath);
+  return !subpath.startsWith("..") &&
+    !isAbsolute(subpath) &&
+    subpath.endsWith(fallback)
+    ? subpath
+    : fallback;
 }
 
 // Check if `path` is a target of the package "." export under `conditions`
